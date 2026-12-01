@@ -34,6 +34,9 @@
 This repository contains multiple research modules related to **multi-modal tracking**, **RGB–TIR fusion**, and **unaligned cross-modal UAV tracking**.  
 Among them, our recent work:
 
+> **“Point-based Hybrid Graph Learning for Unaligned RGBT Tracking”**  
+> has been **accepted by AAAI 2027** 🎉.
+>
 > **“Progressive Multi-cue Alignment for Unaligned RGBT Tracking”**  
 > has been **accepted by CVPR 2026** 🎉.
 >
