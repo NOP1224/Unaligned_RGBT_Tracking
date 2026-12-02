@@ -208,9 +208,13 @@ class SFCAProcessing(BaseProcessing):
 
                         # Crop image region centered at jittered_anno box
                         # Here, we normalize anno to 0-1
-                        crops, boxes, _, _ = prutils.jittered_center_crop(data[s + '_images_'+modality], jittered_anno_dict[modality],
-                                                                        data[s + '_anno_'+modality+tail],self.search_area_factor[s],
-                                                                        self.output_sz[s])
+                        crops, boxes, _, _ = prutils.jittered_center_crop(
+                            data[s + '_images_' + modality + tail],
+                            jittered_anno_dict[modality],
+                            data[s + '_anno_' + modality + tail],
+                            self.search_area_factor[s],
+                            self.output_sz[s]
+                        )
 
                         # Apply transforms
                         data[s + '_images_'+modality+tail], data[s + '_anno_'+modality+tail] = self.transform[s](image=crops, bbox=boxes, joint=False)
