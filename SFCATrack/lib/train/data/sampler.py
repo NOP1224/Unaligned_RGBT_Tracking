@@ -267,8 +267,31 @@ class TrackingSampler(torch.utils.data.Dataset):
                             'search_images_prior': None,
                             'search_anno': None,
                             "template_anno":  None,
-                            'oringin_rgb_anno': search_anno['bbox_rgb'],
-                            'oringin_ir_anno_bias': search_anno['bbox_ir_bias'],
+                            # 偏移监督必须对应网络读取的 prior 图像。
+                            'oringin_rgb_anno': [
+                                box.clone()
+                                for box in search_anno_prior['bbox_rgb']
+                            ],
+                            'oringin_ir_anno_bias': [
+                                box.clone()
+                                for box in search_anno_prior['bbox_ir_bias']
+                            ],
+
+                            # 原图尺寸，顺序为 [width, height]。
+                            'oringin_rgb_size': [
+                                torch.tensor(
+                                    [frame.shape[1], frame.shape[0]],
+                                    dtype=torch.float32,
+                                )
+                                for frame in search_frames_rgb_prior
+                            ],
+                            'oringin_ir_size': [
+                                torch.tensor(
+                                    [frame.shape[1], frame.shape[0]],
+                                    dtype=torch.float32,
+                                )
+                                for frame in search_frames_ir_prior
+                            ],
                             'dataset': dataset.get_name(),
                             'test_class': meta_obj_test.get('object_class_name')})
             # make data augmentation
