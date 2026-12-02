@@ -104,12 +104,24 @@ def names2datasets(name_list: list, settings, image_loader, min_bias = 0, max_bi
 def build_dataloaders(cfg, settings):
     # Data transform
     # Note: for multimodal data, ToGrayscale and Normalize need modify
-    transform_joint = tfm.Transform(tfm.ToGrayscale(probability=0.05),
-                                    tfm.RandomHorizontalFlip(probability=0.5))
+    # 偏移监督使用原图坐标，MSEE 阶段关闭水平翻转。
+    msee_training = cfg.TRAIN.PROMPT.TYPE in (
+        'att_moe_phase1',
+        'att_moe_phase2',
+        'att_moe_phase3',
+    )
+    flip_probability = 0.0 if msee_training else 0.5
 
-    transform_train = tfm.Transform(tfm.ToTensorAndJitter(0.2),
-                                    tfm.RandomHorizontalFlip_Norm(probability=0.5),
-                                    tfm.Normalize(mean=cfg.DATA.MEAN, std=cfg.DATA.STD))
+    transform_joint = tfm.Transform(
+        tfm.ToGrayscale(probability=0.05),
+        tfm.RandomHorizontalFlip(probability=flip_probability),
+    )
+
+    transform_train = tfm.Transform(
+        tfm.ToTensorAndJitter(0.2),
+        tfm.RandomHorizontalFlip_Norm(probability=flip_probability),
+        tfm.Normalize(mean=cfg.DATA.MEAN, std=cfg.DATA.STD),
+    )
 
     transform_val = tfm.Transform(tfm.ToTensor(),
                                   tfm.Normalize(mean=cfg.DATA.MEAN, std=cfg.DATA.STD))
@@ -202,15 +214,20 @@ def get_optimizer_scheduler(net, cfg):
             if p.requires_grad:
                 # pass
                 print(n, p.numel())
-    elif  'att_base' in train_type:
-        param_dicts = [
-             {"params": [p for n, p in net.named_parameters() if "backbone" not in n and p.requires_grad or "head" not in n and p.requires_grad]},
-         ]
+        elif 'att_base' in train_type:
+        # 只训练跟踪骨干（包含 CMAF）和定位头，冻结整个 MSEE。
         for n, p in net.named_parameters():
-            if "backbone" not in n and "head" not in n and p.requires_grad:
-                p.requires_grad = False
-            else:
-                pass
+            p.requires_grad = (
+                "offset_pred" not in n
+                and ("backbone" in n or "box_head" in n)
+            )
+
+        # 先设置冻结状态，再构建优化器参数列表。
+        param_dicts = [
+            {"params": [
+                p for p in net.parameters() if p.requires_grad
+            ]}
+        ]
         total_num = sum(p.numel() for n, p in net.named_parameters())
         trainable_num = sum(p.numel() for n, p in net.named_parameters() if p.requires_grad)
         print('=Total: ',total_num, 'Trainable: ',trainable_num)
