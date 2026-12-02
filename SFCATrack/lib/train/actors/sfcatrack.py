@@ -11,14 +11,41 @@ from ...utils.ce_utils import generate_mask_cond, adjust_keep_rate
 from lib.train.admin import multigpu
 
 
-def calculate_offset(gt_bbox_rgb, gt_bbox_ir):
+def _normalize_bbox(bbox, image_size):
+    if bbox.ndim == 3:
+        if bbox.shape[0] != 1:
+            raise ValueError("Expected one search frame, got bbox shape {}".format(tuple(bbox.shape)))
+        bbox = bbox.squeeze(0)
+    if bbox.ndim != 2 or bbox.shape[-1] != 4:
+        raise ValueError("bbox must have shape (B, 4), got {}".format(tuple(bbox.shape)))
 
-    assert gt_bbox_rgb.shape[0] == 1 and gt_bbox_ir.shape[0] == 1, "Batch维度应为1"
-    B = gt_bbox_rgb.shape[1]
+    image_size = torch.as_tensor(image_size, dtype=bbox.dtype, device=bbox.device)
+    if image_size.ndim == 3:
+        if image_size.shape[0] != 1:
+            raise ValueError(
+                "Expected one search frame, got image-size shape {}".format(tuple(image_size.shape))
+            )
+        image_size = image_size.squeeze(0)
+    if image_size.ndim == 1:
+        image_size = image_size.unsqueeze(0)
+    if image_size.ndim != 2 or image_size.shape[-1] != 2:
+        raise ValueError(
+            "image_size must have shape (B, 2), got {}".format(tuple(image_size.shape))
+        )
+    if image_size.shape[0] == 1 and bbox.shape[0] > 1:
+        image_size = image_size.expand(bbox.shape[0], -1)
+    if image_size.shape[0] != bbox.shape[0]:
+        raise ValueError("bbox and image_size batch dimensions do not match")
+    if (image_size <= 0).any():
+        raise ValueError("image width and height must be positive")
+
+    scale = torch.cat([image_size, image_size], dim=-1)
+    return bbox / scale
 
 
-    rgb_norm = gt_bbox_rgb.squeeze(0) / torch.tensor([1920, 1080, 1920, 1080], device=gt_bbox_rgb.device)
-    ir_norm = gt_bbox_ir.squeeze(0) / torch.tensor([640, 512, 640, 512], device=gt_bbox_ir.device)
+def calculate_offset(gt_bbox_rgb, gt_bbox_ir, rgb_image_size, ir_image_size):
+    rgb_norm = _normalize_bbox(gt_bbox_rgb, rgb_image_size)
+    ir_norm = _normalize_bbox(gt_bbox_ir, ir_image_size)
 
     
     x1_rgb = rgb_norm[:, 0]
@@ -45,8 +72,13 @@ class OffsetLoss(nn.Module):
         super().__init__()
         self.criterion = nn.L1Loss() #nn.SmoothL1Loss(beta=beta)
 
-    def forward(self, pred_bias, gt_bbox_rgb, gt_bbox_ir):
-        target = calculate_offset(gt_bbox_rgb, gt_bbox_ir)
+    def forward(self, pred_bias, gt_bbox_rgb, gt_bbox_ir, rgb_image_size, ir_image_size):
+        target = calculate_offset(
+            gt_bbox_rgb,
+            gt_bbox_ir,
+            rgb_image_size,
+            ir_image_size,
+        )
         # print("pred_bias,target:", pred_bias, target)
         bias_loss = self.criterion(pred_bias, target)
         return bias_loss
@@ -62,6 +94,16 @@ class SFCAActor(BaseActor):
         self.bs = self.settings.batchsize  # batch size
         self.cfg = cfg
         self.bias_loss = OffsetLoss()
+
+    def train(self, mode=True):
+        super().train(mode)
+        net = self.net.module if multigpu.is_multi_gpu(self.net) else self.net
+        phase = self.cfg.TRAIN.PROMPT.TYPE
+        # requires_grad=False does not freeze BatchNorm running statistics.
+        if phase in ('att_moe_phase2', 'att_moe_phase3'):
+            net.offset_pred.feature_extractor.eval()
+        elif phase == 'att_base':
+            net.offset_pred.eval()
 
     def fix_bns(self):
         net = self.net.module if multigpu.is_multi_gpu(self.net) else self.net
@@ -201,7 +243,13 @@ class SFCAActor(BaseActor):
             else:
                 return loss
         else:
-            bias_loss= self.bias_loss(bias, gt_dict['oringin_rgb_anno'], gt_dict['oringin_ir_anno_bias'])
+            bias_loss = self.bias_loss(
+                bias,
+                gt_dict['oringin_rgb_anno'],
+                gt_dict['oringin_ir_anno_bias'],
+                gt_dict['oringin_rgb_size'],
+                gt_dict['oringin_ir_size'],
+            )
             loss = 10 * bias_loss
             if return_status:
                 # status for log
