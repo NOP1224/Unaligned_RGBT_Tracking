@@ -310,8 +310,12 @@ class SFCATrack(BaseTracker):
                 stage='att_moe_phase3',
             )
             # print(bias)
-            out_dict, aux_dict = self.network.forward(
-                template=self.z_tensor, search=x_tensor, search_prior=None, ce_template_mask=self.box_mask_z)
+            out_dict = self.network.forward(
+                template=self.z_tensor,
+                search=x_tensor,
+                search_prior=None,
+                ce_template_mask=self.box_mask_z,
+            )
         self.search_prior = next_search_prior
 
 
