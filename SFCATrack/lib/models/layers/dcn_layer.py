@@ -151,12 +151,16 @@ class projection_adapter(nn.Module):
         #nn.init.xavier_uniform_(self.adapter_down.weight)
 
 
-        nn.init.zeros_(self.adapter_down.weight)
+        nn.init.xavier_uniform_(self.adapter_down.weight)
+        nn.init.xavier_uniform_(self.adapter_mid.weight)
+        nn.init.xavier_uniform_(self.adapter_up.weight)
+
+        with torch.no_grad():
+            self.adapter_up.weight.mul_(0.01)
+
         nn.init.zeros_(self.adapter_down.bias)
-        nn.init.zeros_(self.adapter_up.weight)
-        nn.init.zeros_(self.adapter_up.bias)
         nn.init.zeros_(self.adapter_mid.bias)
-        nn.init.zeros_(self.adapter_mid.weight)
+        nn.init.zeros_(self.adapter_up.bias)
 
         #self.act = QuickGELU()
         self.dropout = nn.Dropout(0.1)
