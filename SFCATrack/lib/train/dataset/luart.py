@@ -16,7 +16,7 @@ import time
 class LUART_Dataset(BaseVideoDataset):
     
 
-    def __init__(self, root=None, split='train', dtype='rgbrgb', seq_ids=None, data_fraction=None, min_bias = 0, max_bias = 0, train_phase = NONE):
+    def __init__(self, root=None, split='train', dtype='rgbrgb', seq_ids=None, data_fraction=None, min_bias = 0, max_bias = 0, train_phase=NONE):
         """
         args:
             root - path to the LasHeR trainingset.
@@ -124,8 +124,10 @@ class LUART_Dataset(BaseVideoDataset):
         
         h, w = rgb_image.shape[:2]
         scaled_tir = cv2.resize(tir_image, (w, h), interpolation=cv2.INTER_LINEAR)
-        
-        scale = np.array([w/tir_image.shape[1], h/tir_image.shape[0]]).repeat(2)
+
+        sx = w / tir_image.shape[1]
+        sy = h / tir_image.shape[0]
+        scale = np.array([sx, sy, sx, sy], dtype=np.float32)
         scaled_tir_bbox = (tir_bbox * scale).astype(np.int32)
 
         def get_center(bbox):
@@ -260,58 +262,153 @@ class LUART_Dataset(BaseVideoDataset):
     def _recheck_valid(self, bbox_ir_bias):
         valid = (bbox_ir_bias[0] > 0) & (bbox_ir_bias[1] > 0) & (bbox_ir_bias[0] < 640) & (bbox_ir_bias [1] < 512)
         return valid
-
     def get_frames(self, seq_id, frame_ids, anno=None):
         seq_path = self._get_sequence_path(seq_id)
+
+        # 必须先取得标注，再用于图像对齐和扰动。
+        if anno is None:
+            anno = self.get_sequence_info(seq_id)
+
         frame_list_rgb_size = []
         frame_list_tir_size = []
         frame_list_rgb_prior = []
         frame_list_tir_prior = []
+        prior_bias_boxes = []
+
         for f_id in frame_ids:
+            # 当前帧保持原样。
             frame_rgb, frame_tir = self._get_frame(seq_path, f_id)
             frame_list_rgb_size.append(frame_rgb)
             frame_list_tir_size.append(frame_tir)
-            if f_id == 0:
-                if self.train_phase == 'att_moe_phase2':
-                    frame_tir_align = self._align_images(frame_rgb[:,:,:3], frame_tir[:,:,3:], anno['bbox_rgb'][0], anno['bbox_ir'][0])
-                    frame_tir_align, new_bbox = self._random_image_offset(frame_tir_align, self.min_bias, self.max_bias)
-                    frame_rgb = np.concatenate([frame_rgb[:,:,:3], frame_tir_align], axis=2)
-                else:
-                    anno_ir = anno['bbox_ir'][0]
-                frame_list_rgb_prior.append(frame_rgb)
-                frame_list_tir_prior.append(frame_tir)
-                
-                
-            else:
-                frame_rgb_prior, frame_tir_prior = self._get_frame(seq_path, f_id-1)
-                if self.train_phase == 'att_moe_phase2':
-                    frame_tir_prior_align = self._align_images(frame_rgb_prior[:,:,:3], frame_tir_prior[:,:,3:], anno['bbox_rgb'][f_id-1], anno['bbox_ir'][f_id-1])
-                    frame_tir_prior_align, new_bbox= self._random_image_offset(frame_tir_prior_align, anno['bbox_rgb'][f_id-1], self.min_bias, self.max_bias)
-                    frame_rgb_prior = np.concatenate([frame_rgb_prior[:,:,:3], frame_tir_prior_align], axis=2)
-                else:
-                    anno_ir = anno['bbox_ir'][f_id-1]
-                frame_list_rgb_prior.append(frame_rgb_prior)
-                frame_list_tir_prior.append(frame_tir_prior)
 
-        if anno is None:
-            anno = self.get_sequence_info(seq_id)
+            # 首帧的 prior 使用自身，其余使用前一帧。
+            prior_id = max(0, f_id - 1)
+            if f_id == 0:
+                frame_rgb_prior = frame_rgb.copy()
+                frame_tir_prior = frame_tir.copy()
+            else:
+                frame_rgb_prior, frame_tir_prior = self._get_frame(
+                    seq_path, prior_id
+                )
+
+            rgb_box = anno['bbox_rgb'][prior_id]
+            ir_box = anno['bbox_ir'][prior_id]
+
+            if self.train_phase == 'att_moe_phase2':
+                rgb_h, rgb_w = frame_rgb_prior.shape[:2]
+                ir_h, ir_w = frame_tir_prior.shape[:2]
+
+                aligned_tir = self._align_images(
+                    frame_rgb_prior[:, :, :3],
+                    frame_tir_prior[:, :, 3:],
+                    rgb_box,
+                    ir_box,
+                )
+                if aligned_tir is None:
+                    raise RuntimeError(
+                        "Failed to align prior frame: "
+                        "sequence={}, frame={}".format(seq_id, prior_id)
+                    )
+
+                # 与 _align_numpy 的缩放、取整及中心平移保持一致，
+                # 得到对齐图像中实际 IR 目标框。
+                rgb_box_int = np.asarray(rgb_box, dtype=np.int32)
+                ir_box_int = np.asarray(ir_box, dtype=np.int32)
+
+                sx = rgb_w / ir_w
+                sy = rgb_h / ir_h
+                scale = np.array(
+                    [sx, sy, sx, sy], dtype=np.float32
+                )
+                scaled_ir_box = (
+                    ir_box_int * scale
+                ).astype(np.int32)
+
+                rgb_center = (
+                    rgb_box_int[:2] + rgb_box_int[2:] // 2
+                )
+                ir_center = (
+                    scaled_ir_box[:2] + scaled_ir_box[2:] // 2
+                )
+
+                aligned_box = scaled_ir_box.copy()
+                aligned_box[:2] += rgb_center - ir_center
+                aligned_box = torch.tensor(
+                    aligned_box, dtype=torch.float32
+                )
+
+                # 图像与标注使用同一个扰动变换。
+                shifted_tir, shifted_box = self._random_image_offset(
+                    aligned_tir,
+                    aligned_box,
+                    self.min_bias,
+                    self.max_bias,
+                )
+
+                # MSEE 实际输入来自这个 RGB 尺寸的六通道 prior。
+                frame_rgb_prior = np.concatenate(
+                    [
+                        frame_rgb_prior[:, :, :3],
+                        shifted_tir,
+                    ],
+                    axis=2,
+                )
+
+                # shifted_box 位于 RGB 尺寸画布。
+                # 转为 IR 原尺寸坐标，与 sampler 的
+                # oringin_ir_size 配套归一化。
+                to_ir_scale = shifted_box.new_tensor([
+                    ir_w / rgb_w,
+                    ir_h / rgb_h,
+                    ir_w / rgb_w,
+                    ir_h / rgb_h,
+                ])
+                prior_bias_box = shifted_box * to_ir_scale
+            else:
+                # 未生成扰动时，监督使用 prior 的真实 IR 框。
+                prior_bias_box = ir_box.clone()
+
+            frame_list_rgb_prior.append(frame_rgb_prior)
+            frame_list_tir_prior.append(frame_tir_prior)
+            prior_bias_boxes.append(prior_bias_box.clone())
 
         anno_frames = {}
         anno_frames_prior = {}
+
         for key, value in anno.items():
-            anno_frames[key] = [value[f_id, ...].clone() for f_id in frame_ids]
-            anno_frames_prior[key] = [value[max(0, f_id-1), ...].clone() for f_id in frame_ids]
-        if self.train_phase == 'att_moe_phase1' or self.train_phase == 'att_moe_phase3' or self.train_phase == 'att_base':
-            anno_frames['bbox_ir_bias'] = [self._get_bias_bbox_ir(anno_ir, 0, 0)]
-        else:
-            new_bbox = new_bbox / torch.tensor([1920, 1080, 1920, 1080], device = new_bbox.device)####
-            new_bbox = new_bbox * torch.tensor([640, 512, 640, 512], device= new_bbox.device) ####
-            anno_frames['bbox_ir_bias'] = [new_bbox]
+            anno_frames[key] = [
+                value[f_id, ...].clone()
+                for f_id in frame_ids
+            ]
+            anno_frames_prior[key] = [
+                value[max(0, f_id - 1), ...].clone()
+                for f_id in frame_ids
+            ]
 
-        object_meta = OrderedDict({'object_class_name': None,
-                                   'motion_class': None,
-                                   'major_class': None,
-                                   'root_class': None,
-                                   'motion_adverb': None})
+        # 当前帧没有合成扰动。
+        anno_frames['bbox_ir_bias'] = [
+            box.clone() for box in anno_frames['bbox_ir']
+        ]
 
+        # 偏移监督专用字段：对应实际 prior 输入中的 IR 目标。
+        anno_frames_prior['bbox_ir_bias'] = prior_bias_boxes
+
+        object_meta = OrderedDict({
+            'object_class_name': None,
+            'motion_class': None,
+            'major_class': None,
+            'root_class': None,
+            'motion_adverb': None,
+        })
+
+        return (
+            frame_list_rgb_size,
+            frame_list_tir_size,
+            frame_list_rgb_prior,
+            frame_list_tir_prior,
+            anno_frames,
+            anno_frames_prior,
+            object_meta,
+        )
+    
         return frame_list_rgb_size, frame_list_tir_size, frame_list_rgb_prior, frame_list_tir_prior, anno_frames, anno_frames_prior, object_meta
