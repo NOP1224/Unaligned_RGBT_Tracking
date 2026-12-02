@@ -4,6 +4,8 @@ from torch.utils.data.distributed import DistributedSampler
 from lib.train.dataset import Lasot, Got10k, MSCOCOSeq, ImagenetVID, TrackingNet
 from lib.train.dataset import Lasot_lmdb, Got10k_lmdb, MSCOCOSeq_lmdb, ImagenetVID_lmdb, TrackingNet_lmdb
 from lib.train.dataset import VisEvent, LasHeR, DepthTrack
+from lib.train.dataset.LasHeR_unregist_trainingSet_framelist import LasHeR_unregist_trainingSet_framelist
+from lib.train.dataset.LasHeR_unregist_testingSet_framelist import LasHeR_unregist_testingSet_framelist
 from lib.train.dataset import LUART_Dataset
 from lib.train.data import sampler, opencv_loader, processing, LTRLoader
 import lib.train.data.transforms as tfm
@@ -32,7 +34,7 @@ def names2datasets(name_list: list, settings, image_loader, min_bias = 0, max_bi
     datasets = []
     for name in name_list:
         assert name in ["LASOT", "GOT10K_vottrain", "GOT10K_votval", "GOT10K_train_full", "GOT10K_official_val", "COCO17", "VID", "TRACKINGNET",
-                        "DepthTrack_train", "DepthTrack_val", "LasHeR_all", "LasHeR_train", "LasHeR_val", "VisEvent","LUART_train","LUART_test"]
+                        "DepthTrack_train", "DepthTrack_val", "LasHeR_all", "LasHeR_train", "LasHeR_val", "VisEvent","LUART_train","LUART_test","LasHeR_unregist_train","LasHeR_unregist_test"]
         if name == "DepthTrack_train":
             datasets.append(DepthTrack(settings.env.depthtrack_dir, dtype='rgbcolormap', split='train'))
         if name == "DepthTrack_val":
@@ -49,6 +51,10 @@ def names2datasets(name_list: list, settings, image_loader, min_bias = 0, max_bi
             datasets.append(LUART_Dataset(settings.env.luart_dir, dtype='rgbrgb_notalign_1', split='train', min_bias=min_bias, max_bias=max_bias, train_phase=train_phase))
         if name == "LUART_test":
             datasets.append(LUART_Dataset(settings.env.luart_dir, dtype='rgbrgb_notalign_1', split='test'))
+        if name == "LasHeR_unregist_train":
+            datasets.append(LasHeR_unregist_trainingSet_framelist(settings.env.LasHeR_unregist_train_dir, dtype='rgbrgb_notalign_1', split='None'))
+        if name == "LasHeR_unregist_test":
+            datasets.append(LasHeR_unregist_testingSet_framelist(settings.env.lasher_unregist_test_dir, dtype='rgbrgb_notalign_1', split='None'))
         """Following is rgb dataset"""
         if name == "LASOT":
             if settings.use_lmdb:
@@ -102,26 +108,18 @@ def names2datasets(name_list: list, settings, image_loader, min_bias = 0, max_bi
 
 
 def build_dataloaders(cfg, settings):
+    # Offset targets use original image coordinates; do not flip MSEE inputs.
+    msee_training = cfg.TRAIN.PROMPT.TYPE in (
+        'att_moe_phase1', 'att_moe_phase2', 'att_moe_phase3')
+    flip_probability = 0.0 if msee_training else 0.5
     # Data transform
     # Note: for multimodal data, ToGrayscale and Normalize need modify
-    # 偏移监督使用原图坐标，MSEE 阶段关闭水平翻转。
-    msee_training = cfg.TRAIN.PROMPT.TYPE in (
-        'att_moe_phase1',
-        'att_moe_phase2',
-        'att_moe_phase3',
-    )
-    flip_probability = 0.0 if msee_training else 0.5
+    transform_joint = tfm.Transform(tfm.ToGrayscale(probability=0.05),
+                                    tfm.RandomHorizontalFlip(probability=flip_probability))
 
-    transform_joint = tfm.Transform(
-        tfm.ToGrayscale(probability=0.05),
-        tfm.RandomHorizontalFlip(probability=flip_probability),
-    )
-
-    transform_train = tfm.Transform(
-        tfm.ToTensorAndJitter(0.2),
-        tfm.RandomHorizontalFlip_Norm(probability=flip_probability),
-        tfm.Normalize(mean=cfg.DATA.MEAN, std=cfg.DATA.STD),
-    )
+    transform_train = tfm.Transform(tfm.ToTensorAndJitter(0.2),
+                                    tfm.RandomHorizontalFlip_Norm(probability=flip_probability),
+                                    tfm.Normalize(mean=cfg.DATA.MEAN, std=cfg.DATA.STD))
 
     transform_val = tfm.Transform(tfm.ToTensor(),
                                   tfm.Normalize(mean=cfg.DATA.MEAN, std=cfg.DATA.STD))
@@ -129,6 +127,7 @@ def build_dataloaders(cfg, settings):
     # The tracking pairs processing module
     output_sz = settings.output_sz
     search_area_factor = settings.search_area_factor
+    train_phase = getattr(cfg.TRAIN.PROMPT, "TYPE")
 
     data_processing_train = processing.SFCAProcessing(search_area_factor=search_area_factor,
                                                        output_sz=output_sz,
@@ -138,7 +137,8 @@ def build_dataloaders(cfg, settings):
                                                        loader_mode='train',
                                                        transform=transform_train,
                                                        joint_transform=transform_joint,
-                                                       settings=settings)
+                                                       settings=settings,
+                                                       train_phase=train_phase)
 
     data_processing_val = processing.SFCAProcessing(search_area_factor=search_area_factor,
                                                      output_sz=output_sz,
@@ -148,12 +148,12 @@ def build_dataloaders(cfg, settings):
                                                      loader_mode='val',
                                                      transform=transform_val,
                                                      joint_transform=transform_joint,
-                                                     settings=settings)
+                                                     settings=settings,
+                                                     train_phase=train_phase)
 
     # Train sampler and loader
     bias_min = getattr(cfg.TRAIN, "BIAS_MIN")
     bias_max = getattr(cfg.TRAIN, "BIAS_MAX")
-    train_phase = getattr(cfg.TRAIN.PROMPT, "TYPE")
     settings.num_template = getattr(cfg.DATA.TEMPLATE, "NUMBER", 1)
     settings.num_search = getattr(cfg.DATA.SEARCH, "NUMBER", 1)
     sampler_mode = getattr(cfg.DATA, "SAMPLER_MODE", "causal")
@@ -164,7 +164,7 @@ def build_dataloaders(cfg, settings):
                                             samples_per_epoch=cfg.DATA.TRAIN.SAMPLE_PER_EPOCH,
                                             max_gap=cfg.DATA.MAX_SAMPLE_INTERVAL, bias_min=bias_min, bias_max=bias_max, num_search_frames=settings.num_search,
                                             num_template_frames=settings.num_template, processing=data_processing_train,
-                                            frame_sample_mode=sampler_mode, train_cls=train_cls)
+                                            frame_sample_mode=sampler_mode, train_cls=train_cls, train_phase=train_phase)
 
     train_sampler = DistributedSampler(dataset_train) if settings.local_rank != -1 else None
     shuffle = False if settings.local_rank != -1 else True
@@ -181,7 +181,7 @@ def build_dataloaders(cfg, settings):
                                             samples_per_epoch=cfg.DATA.VAL.SAMPLE_PER_EPOCH,
                                             max_gap=cfg.DATA.MAX_SAMPLE_INTERVAL, bias_min=bias_min, bias_max=bias_max, num_search_frames=settings.num_search,
                                             num_template_frames=settings.num_template, processing=data_processing_val,
-                                            frame_sample_mode=sampler_mode, train_cls=train_cls)
+                                            frame_sample_mode=sampler_mode, train_cls=train_cls, train_phase=train_phase)
         val_sampler = DistributedSampler(dataset_val) if settings.local_rank != -1 else None
         loader_val = LTRLoader('val', dataset_val, training=False, batch_size=cfg.TRAIN.BATCH_SIZE,
                             num_workers=cfg.TRAIN.NUM_WORKER, drop_last=True, stack_dim=1, sampler=val_sampler,
@@ -190,7 +190,7 @@ def build_dataloaders(cfg, settings):
     return loader_train, loader_val
 
 
-def get_optimizer_scheduler(net, cfg):
+def _get_optimizer_scheduler_legacy(net, cfg):
     train_type = getattr(cfg.TRAIN.PROMPT, "TYPE", "")
     expert_type = getattr(cfg.TRAIN, "EXPERT_INDEX", "")
     if 'bat' in train_type:
@@ -214,20 +214,15 @@ def get_optimizer_scheduler(net, cfg):
             if p.requires_grad:
                 # pass
                 print(n, p.numel())
-        elif 'att_base' in train_type:
-        # 只训练跟踪骨干（包含 CMAF）和定位头，冻结整个 MSEE。
-        for n, p in net.named_parameters():
-            p.requires_grad = (
-                "offset_pred" not in n
-                and ("backbone" in n or "box_head" in n)
-            )
-
-        # 先设置冻结状态，再构建优化器参数列表。
+    elif  'att_base' in train_type:
         param_dicts = [
-            {"params": [
-                p for p in net.parameters() if p.requires_grad
-            ]}
-        ]
+             {"params": [p for n, p in net.named_parameters() if "backbone" not in n and p.requires_grad or "head" not in n and p.requires_grad]},
+         ]
+        for n, p in net.named_parameters():
+            if "backbone" not in n and "head" not in n and p.requires_grad:
+                p.requires_grad = False
+            else:
+                pass
         total_num = sum(p.numel() for n, p in net.named_parameters())
         trainable_num = sum(p.numel() for n, p in net.named_parameters() if p.requires_grad)
         print('=Total: ',total_num, 'Trainable: ',trainable_num)
@@ -451,5 +446,117 @@ def get_optimizer_scheduler(net, cfg):
                                                             gamma=cfg.TRAIN.SCHEDULER.GAMMA)
     else:
         # lr_scheduler = None
+        raise ValueError("Unsupported scheduler")
+    return optimizer, lr_scheduler
+
+
+def get_optimizer_scheduler(net, cfg):
+    train_type = getattr(cfg.TRAIN.PROMPT, "TYPE", "")
+    expert_index = int(getattr(cfg.TRAIN, "EXPERT_INDEX", 0))
+    active_experts = int(getattr(cfg.MODEL, "ACTIVE_EXPERTS", 4))
+
+    def set_trainable(predicate):
+        for name, parameter in net.named_parameters():
+            parameter.requires_grad = bool(predicate(name))
+
+        trainable = [(name, parameter) for name, parameter in net.named_parameters()
+                     if parameter.requires_grad]
+        if not trainable:
+            raise ValueError("No trainable parameters selected for '{}'".format(train_type))
+
+        total_num = sum(parameter.numel() for parameter in net.parameters())
+        trainable_num = sum(parameter.numel() for _, parameter in trainable)
+        print('=Total: ', total_num, 'Trainable: ', trainable_num)
+        for name, parameter in trainable:
+            print(name, parameter.numel())
+        return trainable
+
+    if 'att_base' in train_type:
+        trainable = set_trainable(
+            lambda name: "offset_pred" not in name and
+            ("backbone" in name or "box_head" in name)
+        )
+        backbone_params = [parameter for name, parameter in trainable if "backbone" in name]
+        head_params = [parameter for name, parameter in trainable if "box_head" in name]
+        param_dicts = []
+        if backbone_params:
+            param_dicts.append({
+                "params": backbone_params,
+                "lr": cfg.TRAIN.LR * cfg.TRAIN.BACKBONE_MULTIPLIER,
+            })
+        if head_params:
+            param_dicts.append({"params": head_params})
+    elif 'att_moe_phase1' in train_type:
+        trainable = set_trainable(
+            lambda name: (
+                "offset_pred.feature_extractor" in name
+                or "offset_pred.moe.shared_expert" in name
+                or "offset_pred.moe.mlp_head" in name
+            )
+        )
+        param_dicts = [{"params": [parameter for _, parameter in trainable]}]
+    elif 'att_moe_phase2' in train_type:
+        if not 0 <= expert_index < active_experts:
+            raise ValueError(
+                "TRAIN.EXPERT_INDEX must be between 0 and {} when "
+                "MODEL.ACTIVE_EXPERTS is {}, got {}".format(
+                    active_experts - 1, active_experts, expert_index
+                )
+            )
+        expert_prefix = "offset_pred.moe.experts.{}.".format(expert_index)
+        expert_params = [
+            parameter for name, parameter in net.named_parameters()
+            if expert_prefix in name
+        ]
+        if not expert_params:
+            raise IndexError(
+                "EXPERT_INDEX {} does not exist in the current MoE".format(expert_index)
+            )
+        trainable = set_trainable(
+            lambda name: expert_prefix in name or "offset_pred.moe.mlp_head" in name
+        )
+        param_dicts = [{"params": [parameter for _, parameter in trainable]}]
+    elif 'att_moe_phase3' in train_type:
+        trainable = set_trainable(
+            lambda name: (
+                "offset_pred.moe.router" in name
+                or "offset_pred.moe.mlp_head" in name
+            )
+        )
+        param_dicts = [{"params": [parameter for _, parameter in trainable]}]
+    elif 'bat' in train_type:
+        trainable = set_trainable(lambda name: "offset_pred" in name)
+        param_dicts = [{"params": [parameter for _, parameter in trainable]}]
+    else:
+        for _, parameter in net.named_parameters():
+            parameter.requires_grad = True
+        param_dicts = [
+            {"params": [p for n, p in net.named_parameters() if "backbone" not in n]},
+            {
+                "params": [p for n, p in net.named_parameters() if "backbone" in n],
+                "lr": cfg.TRAIN.LR * cfg.TRAIN.BACKBONE_MULTIPLIER,
+            },
+        ]
+
+    if cfg.TRAIN.OPTIMIZER == "ADAMW":
+        optimizer = torch.optim.AdamW(
+            param_dicts,
+            lr=cfg.TRAIN.LR,
+            weight_decay=cfg.TRAIN.WEIGHT_DECAY,
+        )
+    else:
+        raise ValueError("Unsupported Optimizer")
+
+    if cfg.TRAIN.SCHEDULER.TYPE == 'step':
+        lr_scheduler = torch.optim.lr_scheduler.StepLR(
+            optimizer, cfg.TRAIN.LR_DROP_EPOCH
+        )
+    elif cfg.TRAIN.SCHEDULER.TYPE == "Mstep":
+        lr_scheduler = torch.optim.lr_scheduler.MultiStepLR(
+            optimizer,
+            milestones=cfg.TRAIN.SCHEDULER.MILESTONES,
+            gamma=cfg.TRAIN.SCHEDULER.GAMMA,
+        )
+    else:
         raise ValueError("Unsupported scheduler")
     return optimizer, lr_scheduler
