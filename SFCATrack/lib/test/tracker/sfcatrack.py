@@ -285,7 +285,14 @@ class SFCATrack(BaseTracker):
         x_patch_arr_bias, resize_factor_bias, x_amask_arr_bias = sample_target(image, self.state_bias, self.params.search_factor,
                                                                 output_sz=self.params.search_size)  # (x1, y1, w, h)
         
-        x_patch_arr = np.concatenate((x_patch_arr[:,:,:3], x_patch_arr_bias[:, :, 3:]), axis=2)
+        # MSEE 的 prior：RGB 和 TIR 均使用 RGB 参考框裁剪。
+        next_search_prior = self.preprocessor.process(x_patch_arr)
+
+        # 跟踪输入：RGB 使用 RGB 框，TIR 使用偏移预测框。
+        x_patch_arr = np.concatenate(
+            (x_patch_arr[:, :, :3], x_patch_arr_bias[:, :, 3:]),
+            axis=2,
+        )
         search = self.preprocessor.process(x_patch_arr)
         
 
@@ -295,12 +302,17 @@ class SFCATrack(BaseTracker):
             # run the transformer
             # out_dict = self.network.forward(
             #     template=self.z_tensor, search=x_tensor, ce_template_mask=self.box_mask_z)
-            bias = self.network.forward(template=self.z_tensor, search=x_tensor, search_prior=self.search_prior, ce_template_mask=self.box_mask_z, stage='phase1')
+            bias = self.network.forward(
+                template=self.z_tensor,
+                search=x_tensor,
+                search_prior=self.search_prior,
+                ce_template_mask=self.box_mask_z,
+                stage='att_moe_phase3',
+            )
             # print(bias)
             out_dict, aux_dict = self.network.forward(
                 template=self.z_tensor, search=x_tensor, search_prior=None, ce_template_mask=self.box_mask_z)
-        self.search_prior = search
-        
+        self.search_prior = next_search_prior
 
 
         # add hann windows
@@ -381,4 +393,4 @@ class SFCATrack(BaseTracker):
 
 
 def get_tracker_class():
-    return BATTrack
+    return SFCATrack
