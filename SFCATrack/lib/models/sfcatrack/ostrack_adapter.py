@@ -39,7 +39,7 @@ class SFCATrack(nn.Module):
 
     def forward(self, template: torch.Tensor,
                 search: torch.Tensor,
-                search_prior: torch.Tensor,
+                search_prior: torch.Tensor = None,
                 ce_template_mask=None,
                 ce_keep_rate=None,
                 return_last_attn=False,
@@ -47,7 +47,12 @@ class SFCATrack(nn.Module):
                 expert_index=None,
                 ):
         if not self.training:
-            if stage == "phase1":
+            if stage in (
+                "phase1",
+                "att_moe_phase1",
+                "att_moe_phase2",
+                "att_moe_phase3",
+            ):
                 template_rgb = template[:, :3, :, :]
                 template_ir = template[:, 3:, :, :]
                 search_rgb = search[:, :3, :, :]
@@ -70,7 +75,7 @@ class SFCATrack(nn.Module):
 
                 out.update(aux_dict)
                 out['backbone_feat'] = x
-                return out, aux_dict
+                return out
 
         else:
             
