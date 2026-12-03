@@ -155,8 +155,9 @@ RGBT_workspace/results/NotAlign/LUART/rgbt/
 
 You can also directly download our pre-trained weights in LUART for inference.
 
-[Weights Baidu Yun](https://pan.baidu.com/s/146e1XRD4LipeeKKgJU97ew?pwd=61iw)
-**Code**: 61iw
+[Weights Baidu Yun]( https://pan.baidu.com/s/13bAM3-mEHIsA4v6TeuS2yA?pwd=sjyh 
+)
+**Code**: sjyh 
 
 ## Notes
 
